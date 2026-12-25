@@ -1,0 +1,24 @@
+{
+  "name": "nekora-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Nekora Social para Windows",
+  "author": "Nekora",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win nsis --x64"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.0.12"
+  },
+  "build": {
+    "appId": "uk.optishield.nekora",
+    "productName": "Nekora",
+    "files": ["main.js", "preload.js", "shell.html", "shell.css", "shell.js", "icon.png", "package.json"],
+    "directories": {"output": "dist"},
+    "win": {"icon": "icon.ico", "target": "nsis", "artifactName": "Nekora-Setup.${ext}"},
+    "nsis": {"oneClick": false, "allowToChangeInstallationDirectory": true, "createDesktopShortcut": true}
+  }
+}
