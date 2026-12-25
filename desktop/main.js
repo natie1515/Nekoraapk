@@ -1,10 +1,8 @@
-const {app, BrowserWindow, WebContentsView, ipcMain, shell, dialog, session} = require('electron');
+const {app, BrowserWindow, shell, dialog, session} = require('electron');
 const path = require('node:path');
 const BASE = 'https://nekora.optishield.uk/';
-const START = BASE + '#chats/nekora-oficial';
-const routes = Object.freeze({official:'chats/nekora-oficial',home:'home',chats:'chats',bots:'bots',profile:'profile'});
-const HEIGHT = 54;
-let win, remote;
+const START = BASE + '#home';
+let win;
 const trusted = raw => {
   try { const u = new URL(raw); return u.origin === new URL(BASE).origin && !u.username && !u.password; }
   catch { return false; }
@@ -13,23 +11,17 @@ function external(url) {
   try { const u = new URL(url); if (['http:', 'https:'].includes(u.protocol)) shell.openExternal(u.href).catch(()=>{}); }
   catch {}
 }
-function navigate(route) {
-  if (!remote || remote.webContents.isDestroyed()) return;
-  const wc = remote.webContents;
-  if (route === 'reload') return wc.reload();
-  if (route === 'back') {
-    if (wc.navigationHistory.canGoBack()) return wc.navigationHistory.goBack();
-    route = 'chats';
-  }
-  if (!Object.hasOwn(routes, route)) return;
-  const target = routes[route];
-  if (!trusted(wc.getURL())) return wc.loadURL(BASE + '#' + target).catch(()=>{});
-  wc.executeJavaScript(`(()=>{if(typeof go==='function'&&document.querySelector('#frame')){const [r,id]=${JSON.stringify(target)}.split('/');go(r,id)}else{location.hash=${JSON.stringify(target)};location.reload()}})()`).catch(()=>{});
-}
-function fit() {
-  if (!win || win.isDestroyed() || !remote) return;
-  const [width,height] = win.getContentSize();
-  remote.setBounds({x:0,y:HEIGHT,width,height:Math.max(0,height-HEIGHT)});
+function back(wc) {
+  if (!trusted(wc.getURL())) return wc.loadURL(START).catch(()=>{});
+  return wc.executeJavaScript(`(()=>{
+    if(typeof window.nekoraBack==='function')return window.nekoraBack();
+    if(typeof go==='function'){
+      if(location.hash.startsWith('#chats/'))go('chats');
+      else if(location.hash!=='#home')go('home');
+      return true;
+    }
+    return false;
+  })()`).then(ok=>{if(!ok)wc.loadURL(START).catch(()=>{})}).catch(()=>{});
 }
 function createWindow() {
   const ses = session.fromPartition('persist:nekora');
@@ -43,43 +35,43 @@ function createWindow() {
       message:'¿Permitir a Nekora utilizar el micrófono o la cámara?',buttons:['No permitir','Permitir'],defaultId:0,cancelId:0})
       .then(r=>callback(r.response===1)).catch(()=>callback(false));
   });
+  // La página ocupa toda el área del contenido; no hay barra de navegación adicional.
+  // Se conserva el marco nativo de Windows (minimizar, maximizar, cerrar y mover).
   win = new BrowserWindow({
     width:1280,height:820,minWidth:740,minHeight:490,
     title:'Nekora',icon:path.join(__dirname,'icon.png'),
-    titleBarStyle:'hidden',titleBarOverlay:{color:'#e4dbf0',symbolColor:'#39294d',height:HEIGHT},
-    backgroundColor:'#e4dbf0',
+    autoHideMenuBar:true,backgroundColor:'#e4dbf0',
     ...(process.platform==='win32'?{backgroundMaterial:'acrylic'}:{}),
-    webPreferences:{preload:path.join(__dirname,'preload.js'),contextIsolation:true,nodeIntegration:false,sandbox:true}
+    webPreferences:{
+      partition:'persist:nekora',contextIsolation:true,nodeIntegration:false,sandbox:true,
+      webSecurity:true,allowRunningInsecureContent:false
+    }
   });
-  win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
-  win.webContents.on('will-navigate',e=>e.preventDefault());
-  remote = new WebContentsView({webPreferences:{
-    partition:'persist:nekora',contextIsolation:true,nodeIntegration:false,sandbox:true,
-    webSecurity:true,allowRunningInsecureContent:false
-  }});
-  win.contentView.addChildView(remote);
-  const wc = remote.webContents;
+  win.setMenu(null);
+  const wc = win.webContents;
   wc.on('will-navigate',(e,url)=>{if(!trusted(url)){e.preventDefault();external(url);}});
   wc.on('will-redirect',(e,url)=>{if(!trusted(url)){e.preventDefault();}});
   wc.setWindowOpenHandler(({url})=>{
     if(trusted(url)) wc.loadURL(url).catch(()=>{}); else external(url);
     return {action:'deny'};
   });
-  let watcherInstalled=false;
-  wc.on('did-finish-load',()=>{
-    if(watcherInstalled || !trusted(wc.getURL()))return;
-    watcherInstalled=true;
-    wc.executeJavaScript(`(()=>{const target='#chats/nekora-oficial';const timer=setInterval(()=>{if(!document.querySelector('#frame'))return;if(location.hash===target){clearInterval(timer);return;}if(location.hash==='#home'){clearInterval(timer);if(typeof go==='function')go('chats','nekora-oficial');else{location.hash=target;location.reload()}}},350);setTimeout(()=>clearInterval(timer),1800000)})()`).catch(()=>{});
+  // Atajos nativos sin necesidad de una barra de botones.
+  wc.on('before-input-event',(e,input)=>{
+    if(input.type!=='keyDown'||input.isAutoRepeat)return;
+    if(input.alt&&input.key==='ArrowLeft'){e.preventDefault();void back(wc);}
+    else if(input.key==='F5'||((input.control||input.meta)&&input.key.toLowerCase()==='r')){e.preventDefault();wc.reload();}
   });
-  wc.on('did-fail-load',(_e,code,_desc,_url,main)=>{if(main&&code!==-3&&!win.isDestroyed())win.webContents.send('network-error');});
-  win.on('resize',fit);
-  win.on('closed',()=>{if(remote&&!remote.webContents.isDestroyed())remote.webContents.close();remote=null;win=null;});
-  win.loadFile('shell.html');
+  let errorDialog=false;
+  wc.on('did-fail-load',(_e,code,_desc,_url,main)=>{
+    if(!main||code===-3||errorDialog||!win||win.isDestroyed())return;
+    errorDialog=true;
+    dialog.showMessageBox(win,{type:'warning',title:'Nekora',message:'No se pudo conectar con Nekora Social.',
+      detail:'Comprueba la conexión y vuelve a intentarlo.',buttons:['Cerrar','Reintentar'],defaultId:1,cancelId:0})
+      .then(r=>{if(!win||win.isDestroyed())return;if(r.response===1)wc.loadURL(START).catch(()=>{});else win.close();})
+      .catch(()=>{}).finally(()=>{errorDialog=false});
+  });
+  win.on('closed',()=>{win=null;});
   wc.loadURL(START).catch(()=>{});
-  fit();
 }
-ipcMain.on('nekora:navigate',(event,route)=>{
-  if(win && event.sender===win.webContents && typeof route==='string') navigate(route);
-});
 app.whenReady().then(createWindow);
 app.on('window-all-closed',()=>app.quit());

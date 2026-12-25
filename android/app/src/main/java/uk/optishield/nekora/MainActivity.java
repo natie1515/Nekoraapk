@@ -14,21 +14,17 @@ import android.webkit.*;
 import android.widget.FrameLayout;
 import android.widget.ProgressBar;
 import android.widget.Toast;
-import org.json.JSONObject;
 import java.util.ArrayList;
-import java.util.List;
 
 public class MainActivity extends Activity {
     private static final String HOME = "https://nekora.optishield.uk/";
-    private static final String START = HOME + "#chats/nekora-oficial";
+    private static final String START = HOME + "#home";
     private static final int FILE = 10, MEDIA = 11, STORAGE = 12;
     private WebView web;
     private ProgressBar progress;
     private ValueCallback<Uri[]> files;
     private PermissionRequest pendingMedia;
     private Runnable pendingDownload;
-    private String initialRoute;
-    private boolean routeWatcherInstalled;
 
     private boolean trusted(Uri uri) {
         return uri != null && "https".equalsIgnoreCase(uri.getScheme())
@@ -66,10 +62,6 @@ public class MainActivity extends Activity {
                 openExternal(request.getUrl());
                 return true;
             }
-            @Override public void onPageFinished(WebView v, String url) {
-                super.onPageFinished(v, url);
-                installRouteWatcher(url);
-            }
         });
         web.setWebChromeClient(new WebChromeClient() {
             @Override public void onProgressChanged(WebView v, int value) {
@@ -91,29 +83,20 @@ public class MainActivity extends Activity {
             }
         });
         web.setDownloadListener((url, agent, disposition, mime, length) -> download(url, agent, disposition, mime));
-        if (state == null || web.restoreState(state) == null) loadIntent(getIntent());
-    }
-    private void loadIntent(Intent intent) {
-        Uri uri = intent.getData();
-        initialRoute = trusted(uri) ? uri.toString() : START;
-        routeWatcherInstalled = false;
-        web.loadUrl(initialRoute);
+        web.loadUrl(START);
     }
     @Override protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent); setIntent(intent); loadIntent(intent);
-    }
-    private void installRouteWatcher(String url) {
-        if (routeWatcherInstalled || initialRoute == null || !trusted(Uri.parse(url))) return;
-        routeWatcherInstalled = true;
-        String target = JSONObject.quote(initialRoute);
-        web.evaluateJavascript("(()=>{const wanted=new URL("+target+"); if (!wanted.hash || wanted.hash==='#home')return; const timer=setInterval(()=>{if(!document.querySelector('#frame'))return;if(location.hash===wanted.hash){clearInterval(timer);return;}if(location.hash==='#home'){clearInterval(timer);const parts=wanted.hash.slice(1).split('/');if(typeof go==='function'){go(parts[0],parts[1]);}else{location.replace(wanted.href);location.reload();}}},350);setTimeout(()=>clearInterval(timer),1800000);})()", null);
+        super.onNewIntent(intent);
+        setIntent(intent);
+        // Launcher: siempre empieza en Novedades de Nekora.
+        web.loadUrl(START);
     }
     private void openExternal(Uri uri) {
         if (!"https".equalsIgnoreCase(uri.getScheme()) && !"http".equalsIgnoreCase(uri.getScheme())) return;
         try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); } catch (Exception ignored) {}
     }
     private void requestMedia(PermissionRequest request) {
-        if (!trusted(request.getOrigin()) || pendingMedia != null) { request.deny(); return; }
+        if (!trusted(request.getOrigin()) || !trusted(Uri.parse(web.getUrl() == null ? "" : web.getUrl())) || pendingMedia != null) { request.deny(); return; }
         ArrayList<String> permissions = new ArrayList<>();
         for (String resource : request.getResources()) {
             String p;
@@ -166,11 +149,22 @@ public class MainActivity extends Activity {
         }
     }
     @Override public void onBackPressed() {
-        if (web.canGoBack()) { web.goBack(); return; }
+        // Atrás cierra los paneles o vuelve a la pantalla anterior. Inicio no cierra la APK.
         String url = web.getUrl();
-        if (url != null && url.contains("#") && !url.endsWith("#chats") && !url.endsWith("#home")) {
-            web.evaluateJavascript("if(typeof go==='function'){go('chats')}else{location.hash='chats';location.reload()}", null);
-        } else super.onBackPressed();
+        if (url == null || !trusted(Uri.parse(url))) {
+            web.loadUrl(START);
+            return;
+        }
+        web.evaluateJavascript("typeof window.nekoraBack==='function' ? window.nekoraBack() : false", result -> {
+            if (!"true".equals(result)) {
+                String current = web.getUrl();
+                if (current != null && current.contains("#chats/")) {
+                    web.evaluateJavascript("if(typeof go==='function')go('chats');else location.hash='chats';", null);
+                } else if (current == null || !current.endsWith("#home")) {
+                    web.loadUrl(START);
+                }
+            }
+        });
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         web.saveState(state); super.onSaveInstanceState(state);

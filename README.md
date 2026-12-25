@@ -1,9 +1,9 @@
 # Nekora
 
-Aplicaciones de Nekora Social para Android y Windows. Abren el grupo oficial en https://nekora.optishield.uk/#chats/nekora-oficial y conservan la navegación y el diseño web original.
+Aplicaciones de Nekora Social para Android y Windows. Abren Inicio en https://nekora.optishield.uk/#home y conservan la navegación y el diseño web original.
 
 - Android: WebView nativa, sesiones persistentes, selector de archivos, micrófono y cámara con permisos del sistema.
-- Windows x64: Electron con barra superior translúcida inspirada en Liquid Glass, navegación interna, controles nativos y aislamiento de contenido web.
+- Windows x64: Electron sin barra de navegación adicional, con controles nativos de ventana, aislamiento de contenido web y fondo acrílico cuando Windows lo admite. Atajos: Alt + flecha izquierda (Atrás), F5 o Ctrl + R (recargar).
 
 ## Instalación
 
@@ -12,7 +12,7 @@ Aplicaciones de Nekora Social para Android y Windows. Abren el grupo oficial en 
 3. Descarga los artefactos **Nekora-Android** (Nekora.apk) o **Nekora-Windows** (Nekora-Setup.exe) de una ejecución exitosa.
 4. Extrae el ZIP del artefacto e instala.
 
-La APK está firmada en modo debug. Para actualizar instalaciones distribuidas a largo plazo, configura una clave de firma permanente. El instalador Windows no tiene certificado de firma; SmartScreen puede mostrar un aviso. El efecto acrílico del sistema depende de Windows, con una barra de cristal CSS como alternativa. La aplicación requiere conexión al servidor de Nekora; el rendimiento de mensajes y multimedia depende también de ese servidor.
+La APK está firmada en modo debug. Para actualizar instalaciones distribuidas a largo plazo, configura una clave de firma permanente. El instalador Windows no tiene certificado de firma; SmartScreen puede mostrar un aviso. El efecto acrílico del sistema depende de Windows; el contenido conserva los estilos propios de Nekora Social. La aplicación requiere conexión al servidor de Nekora; el rendimiento de mensajes y multimedia depende también de ese servidor.
 
 ## Compilación local
 
