@@ -15,16 +15,41 @@ import android.widget.FrameLayout;
 import android.widget.ProgressBar;
 import android.widget.Toast;
 import java.util.ArrayList;
+import java.util.Map;
+import java.util.Collections;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.ByteArrayInputStream;
+import android.media.MediaRecorder;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import org.json.JSONObject;
 
 public class MainActivity extends Activity {
     private static final String HOME = "https://nekora.optishield.uk/";
     private static final String START = HOME + "#home";
-    private static final int FILE = 10, MEDIA = 11, STORAGE = 12;
+    private static final int FILE = 10, MEDIA = 11, STORAGE = 12, NATIVE_AUDIO = 13;
     private WebView web;
     private ProgressBar progress;
     private ValueCallback<Uri[]> files;
     private PermissionRequest pendingMedia;
     private Runnable pendingDownload;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private WebMessagePort voicePort;
+    private MediaRecorder nativeRecorder;
+    private File nativeFile;
+    private String nativeId;
+    private String pendingVoiceId;
+    private long voiceStarted;
+    private boolean foreground;
+    private boolean voicePermissionGranted;
+    private final Map<String, File> voiceFiles = new ConcurrentHashMap<>();
+    private final Runnable voiceLimit = () -> finishNativeVoice(false);
+    private static final String VOICE_PATH = "/__nekora_native_voice/";
+
 
     private boolean trusted(Uri uri) {
         return uri != null && "https".equalsIgnoreCase(uri.getScheme())
@@ -61,6 +86,28 @@ public class MainActivity extends Activity {
                 if (!request.isForMainFrame() || trusted(request.getUrl())) return false;
                 openExternal(request.getUrl());
                 return true;
+            }
+            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                disconnectVoice();
+            }
+            @Override public void onPageFinished(WebView view, String url) {
+                if (trusted(Uri.parse(url)) && voicePort == null) installVoiceBridge();
+            }
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (trusted(uri) && "GET".equals(request.getMethod()) && uri.getPath()!=null && uri.getPath().startsWith(VOICE_PATH)) {
+                    String name = uri.getPath().substring(VOICE_PATH.length());
+                    if (name.matches("[a-f0-9-]{36}\\.m4a")) {
+                        File file = voiceFiles.get(name.substring(0, 36));
+                        if (file != null) try {
+                            return new WebResourceResponse("audio/mp4", null, 200, "OK",
+                                Collections.singletonMap("Cache-Control", "no-store"), new FileInputStream(file));
+                        } catch (Exception ignored) {}
+                    }
+                    return new WebResourceResponse("text/plain","UTF-8",404,"Not Found",
+                        Collections.singletonMap("Cache-Control","no-store"),new ByteArrayInputStream(new byte[0]));
+                }
+                return super.shouldInterceptRequest(view, request);
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -117,10 +164,160 @@ public class MainActivity extends Activity {
             PermissionRequest r = pendingMedia; pendingMedia = null;
             if (granted && trusted(r.getOrigin()) && trusted(Uri.parse(web.getUrl()))) r.grant(r.getResources()); else r.deny();
         }
+        if (code == NATIVE_AUDIO && pendingVoiceId != null) {
+            if (!granted) {
+                String id = pendingVoiceId; pendingVoiceId = null; voicePermissionGranted = false;
+                voiceError(id, "Permite el micrófono de Nekora en Ajustes de Android.");
+            } else {
+                voicePermissionGranted = true;
+                if (foreground) startPendingNativeVoice();
+            }
+        }
         if (code == STORAGE && pendingDownload != null) {
             Runnable job = pendingDownload; pendingDownload = null;
             if (granted) job.run();
         }
+    }
+    // Canal Android -> página de primer nivel: no se añade JavascriptInterface a iframes.
+    private void installVoiceBridge() {
+        if (web == null || !trusted(Uri.parse(web.getUrl() == null ? "" : web.getUrl()))) return;
+        try {
+            WebMessagePort[] ports = web.createWebMessageChannel();
+            voicePort = ports[0];
+            final WebMessagePort current = voicePort;
+            current.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
+                @Override public void onMessage(WebMessagePort port, WebMessage msg) {
+                    if (port != voicePort || web == null || !trusted(Uri.parse(web.getUrl() == null ? "" : web.getUrl()))) return;
+                    try {
+                        JSONObject data = new JSONObject(msg.getData());
+                        String type = data.optString("type"), id = data.optString("id");
+                        if ("release".equals(type)) {
+                            deleteVoiceFile(data.optString("token")); return;
+                        }
+                        if (!id.matches("[a-zA-Z0-9-]{1,80}")) return;
+                        if ("start".equals(type)) requestNativeVoice(id);
+                        else if ("cancel".equals(type)) {
+                            if (id.equals(pendingVoiceId)) {
+                                pendingVoiceId = null; voicePermissionGranted = false;
+                                sendVoice("cancelled", id, null, 0, null);
+                            } else if (id.equals(nativeId)) finishNativeVoice(true);
+                        } else if ("stop".equals(type) && id.equals(nativeId)) finishNativeVoice(false);
+                    } catch (Exception ignored) {}
+                }
+            }, mainHandler);
+            web.postWebMessage(new WebMessage("nekora-native-voice-v1", new WebMessagePort[]{ports[1]}), Uri.parse(HOME));
+        } catch (Exception ignored) {
+            if (voicePort != null) try { voicePort.close(); } catch (Exception ignored2) {}
+            voicePort = null;
+        }
+    }
+    private void sendVoice(String type, String id, String token, long duration, String message) {
+        if (voicePort == null || id == null) return;
+        try {
+            JSONObject data = new JSONObject();
+            data.put("type", type); data.put("id", id);
+            if (token != null) data.put("token", token);
+            if (duration > 0) data.put("duration", duration);
+            if (message != null) data.put("message", message);
+            voicePort.postMessage(new WebMessage(data.toString()));
+        } catch (Exception ignored) {}
+    }
+    private void voiceError(String id, String message) { sendVoice("error", id, null, 0, message); }
+    private void requestNativeVoice(String id) {
+        if (!foreground || nativeRecorder != null || pendingVoiceId != null || pendingMedia != null) {
+            voiceError(id, "Finaliza la otra grabación o vuelve a abrir Nekora."); return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingVoiceId = id;
+            voicePermissionGranted = false;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, NATIVE_AUDIO);
+        } else startNativeVoice(id);
+    }
+    private void startPendingNativeVoice() {
+        if (!foreground || !voicePermissionGranted || pendingVoiceId == null) return;
+        String id = pendingVoiceId;
+        pendingVoiceId = null; voicePermissionGranted = false;
+        if (voicePort != null && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+            startNativeVoice(id);
+        else voiceError(id, "Permite el acceso al micrófono de Nekora.");
+    }
+    private void startNativeVoice(String id) {
+        if (!foreground || voicePort == null || nativeRecorder != null) {
+            voiceError(id, "El micrófono no está disponible ahora."); return;
+        }
+        // Primero voz con procesamiento del fabricante; si no es compatible,
+        // micrófono normal AAC mono. Nunca graba en segundo plano.
+        for (int source : new int[]{MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.MIC}) {
+            File file = null; MediaRecorder recorder = null;
+            try {
+                file = File.createTempFile("nekora-voice-", ".m4a", getCacheDir());
+                recorder = android.os.Build.VERSION.SDK_INT >= 31 ? new MediaRecorder(this) : new MediaRecorder();
+                recorder.setAudioSource(source);
+                recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+                recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+                recorder.setAudioChannels(1);
+                recorder.setAudioEncodingBitRate(64000);
+                recorder.setOutputFile(file.getAbsolutePath());
+                recorder.prepare();
+                recorder.start();
+                nativeRecorder = recorder; nativeFile = file; nativeId = id;
+                voiceStarted = SystemClock.elapsedRealtime();
+                recorder.setOnErrorListener((mr, what, extra) -> {
+                    if (mr == nativeRecorder) {
+                        String errorId = nativeId;
+                        voiceError(errorId, "Android interrumpió la grabación del micrófono.");
+                        finishNativeVoice(true);
+                    }
+                });
+                mainHandler.postDelayed(voiceLimit, 7200000L);
+                sendVoice("started", id, null, 0, null);
+                return;
+            } catch (Exception failure) {
+                if (recorder != null) try { recorder.release(); } catch (Exception ignored) {}
+                if (file != null) file.delete();
+            }
+        }
+        voiceError(id, "No se pudo abrir el micrófono. Activa Acceso al micrófono en Android y cierra otras apps que estén grabando.");
+    }
+    private void finishNativeVoice(boolean cancel) {
+        MediaRecorder recorder = nativeRecorder;
+        if (recorder == null) return;
+        File file = nativeFile; String id = nativeId;
+        long duration = Math.max(1, Math.round((SystemClock.elapsedRealtime()-voiceStarted)/1000.0));
+        nativeRecorder = null; nativeFile = null; nativeId = null;
+        mainHandler.removeCallbacks(voiceLimit);
+        boolean ok = !cancel;
+        try { recorder.stop(); } catch (Exception ex) { ok = false; }
+        finally { try { recorder.release(); } catch (Exception ignored) {} }
+        if (!ok || file == null || file.length()==0) {
+            if (file != null) file.delete();
+            if (cancel) sendVoice("cancelled", id, null, 0, null);
+            else voiceError(id, "Grabación demasiado corta o interrumpida. Intenta de nuevo.");
+            return;
+        }
+        String token = UUID.randomUUID().toString();
+        voiceFiles.put(token, file);
+        mainHandler.postDelayed(() -> deleteVoiceFile(token), 300000L);
+        sendVoice("result", id, token, Math.min(duration,7200), null);
+    }
+    private void deleteVoiceFile(String token) {
+        File file = voiceFiles.remove(token);
+        if (file != null) file.delete();
+    }
+    private void disconnectVoice() {
+        pendingVoiceId = null; voicePermissionGranted = false;
+        finishNativeVoice(true);
+        if (voicePort != null) try { voicePort.close(); } catch (Exception ignored) {}
+        voicePort = null;
+        for (String token : voiceFiles.keySet()) deleteVoiceFile(token);
+    }
+    @Override protected void onResume() {
+        super.onResume(); foreground = true; startPendingNativeVoice();
+    }
+    @Override protected void onPause() {
+        foreground = false;
+        finishNativeVoice(true);
+        super.onPause();
     }
     private void download(String url, String agent, String disposition, String mime) {
         Uri uri = Uri.parse(url);
@@ -172,6 +369,7 @@ public class MainActivity extends Activity {
     @Override protected void onDestroy() {
         if (files != null) files.onReceiveValue(null);
         if (pendingMedia != null) pendingMedia.deny();
+        disconnectVoice();
         web.destroy(); super.onDestroy();
     }
 }
