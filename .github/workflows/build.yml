@@ -19,11 +19,16 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Preparar Android SDK 35
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ ! -d "$ANDROID_HOME/platforms/android-35" ] || [ ! -d "$ANDROID_HOME/build-tools/35.0.0" ]; then
+            SDKMANAGER="$(command -v sdkmanager || find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+            "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+          fi
       - run: gradle -p android :app:assembleDebug --no-daemon
       - run: |
           mkdir -p dist
@@ -53,3 +58,4 @@ jobs:
           name: Nekora-Windows
           path: desktop/dist/Nekora-Setup.exe
           if-no-files-found: error
+
