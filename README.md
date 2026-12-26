@@ -11,7 +11,7 @@ En Settings → Secrets and variables → Actions, crea dos secretos del reposit
 Ejecuta el workflow **Compilar Nekora Android y Windows** (Run workflow). Si los secretos existen, compila `assembleRelease`, valida la firma con apksigner, y publica `Nekora.apk` en una versión de GitHub y en la descarga permanente:
 https://github.com/natie1515/Nekoraapk/releases/download/android-latest/Nekora.apk
 
-Si faltan secretos, el workflow solo crea un artefacto de pruebas, que no se publica como oficial. El código de versión aumenta con cada ejecución. Guarda la misma clave y contraseña en una ubicación privada de respaldo; no generes otra para futuras versiones.
+Si faltan secretos, el workflow crea un artefacto release sin firmar junto a apksigner para una firma local, que no se publica como oficial. El código de versión aumenta con cada ejecución. Guarda la misma clave y contraseña en una ubicación privada de respaldo; no generes otra para futuras versiones.
 
 **Una sola migración:** una APK debug anterior de GitHub tenía otra firma. Android no permite actualizarla con una llave diferente, por lo que esa instalación anterior puede requerir desinstalar una vez. Las siguientes APK firmadas con esta misma clave se instalan encima.
 

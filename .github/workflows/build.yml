@@ -19,6 +19,7 @@ jobs:
     permissions:
       contents: write
     env:
+      NEKORA_CERT_SHA256: '33496c109546ff33ff42948d56406005c081f7cf11add900cd92080f3d349412'
       NEKORA_VERSION_CODE: ${{ github.run_number }}
       NEKORA_VERSION_NAME: 1.1.${{ github.run_number }}
     steps:
@@ -46,21 +47,29 @@ jobs:
           set -euo pipefail
           if [ -z "$KEYSTORE_B64" ] || [ -z "$NEKORA_KEYSTORE_PASSWORD" ]; then
             echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Aún no configuraste la firma privada. Solo se compilará una APK de pruebas, sin publicarla."
+            echo "::warning::Aún no configuraste la firma privada. Se generará una APK release sin firma para firmarla localmente; no se publicará."
           else
             umask 077
             printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/nekora-signing.p12"
             keytool -list -storetype PKCS12 -keystore "$RUNNER_TEMP/nekora-signing.p12" -storepass:env NEKORA_KEYSTORE_PASSWORD -alias nekora >/dev/null
+            cert="$(keytool -exportcert -storetype PKCS12 -keystore "$RUNNER_TEMP/nekora-signing.p12" -storepass:env NEKORA_KEYSTORE_PASSWORD -alias nekora | sha256sum | cut -d' ' -f1)"
+            if [ "$cert" != "$NEKORA_CERT_SHA256" ]; then echo "::error::La clave no coincide con la firma permanente de Nekora. Restaura la clave original."; exit 1; fi
             echo "signed=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Validar compilación Android
+      - name: Compilar release para firma local
         if: steps.signing.outputs.signed == 'false'
-        run: gradle -p android :app:assembleDebug --no-daemon
+        run: |
+          set -euo pipefail
+          gradle -p android :app:assembleRelease --no-daemon
+          mkdir -p unsigned
+          cp android/app/build/outputs/apk/release/app-release-unsigned.apk unsigned/Nekora-unsigned.apk
+          cp "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0/lib/apksigner.jar" unsigned/apksigner.jar
       - uses: actions/upload-artifact@v4
         if: steps.signing.outputs.signed == 'false'
         with:
-          name: Nekora-Android-Solo-Pruebas
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: Nekora-Android-Preparacion-Firma
+          path: unsigned/
+          retention-days: 1
           if-no-files-found: error
       - name: Compilar APK firmada
         if: steps.signing.outputs.signed == 'true'
