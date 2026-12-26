@@ -31,7 +31,7 @@ import org.json.JSONObject;
 public class MainActivity extends Activity {
     private static final String HOME = "https://nekora.optishield.uk/";
     private static final String START = HOME + "#home";
-    private static final int FILE = 10, MEDIA = 11, STORAGE = 12, NATIVE_AUDIO = 13;
+    private static final int FILE = 10, MEDIA = 11, STORAGE = 12, NATIVE_AUDIO = 13, NOTIFICATIONS = 14;
     private WebView web;
     private ProgressBar progress;
     private ValueCallback<Uri[]> files;
@@ -48,6 +48,29 @@ public class MainActivity extends Activity {
     private boolean voicePermissionGranted;
     private final Map<String, File> voiceFiles = new ConcurrentHashMap<>();
     private final Runnable voiceLimit = () -> finishNativeVoice(false);
+    private final Runnable inboxCheck = new Runnable() {
+        @Override public void run() {
+            if (!foreground) return;
+            InboxService.startFromActivity(MainActivity.this);
+            mainHandler.postDelayed(this, 4000);
+        }
+    };
+    private void checkNotifications() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !getPreferences(MODE_PRIVATE).getBoolean("notificationAsked", false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("notificationAsked", true).apply();
+            requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, NOTIFICATIONS);
+        } else InboxService.startFromActivity(this);
+    }
+    private String requestedStart(Intent intent) {
+        String room = intent == null ? null : intent.getStringExtra(InboxService.EXTRA_ROOM);
+        if (room != null && room.matches("[a-zA-Z0-9._-]{1,100}")) {
+            intent.removeExtra(InboxService.EXTRA_ROOM);
+            return HOME + "?notifyRoom=" + Uri.encode(room) + "#home";
+        }
+        return START;
+    }
     private static final String VOICE_PATH = "/__nekora_native_voice/";
 
 
@@ -130,13 +153,13 @@ public class MainActivity extends Activity {
             }
         });
         web.setDownloadListener((url, agent, disposition, mime, length) -> download(url, agent, disposition, mime));
-        web.loadUrl(START);
+        web.loadUrl(requestedStart(getIntent()));
     }
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        // Launcher: siempre empieza en Novedades de Nekora.
-        web.loadUrl(START);
+        // Launcher: Novedades; aviso nativo: conversación seleccionada.
+        web.loadUrl(requestedStart(intent));
     }
     private void openExternal(Uri uri) {
         if (!"https".equalsIgnoreCase(uri.getScheme()) && !"http".equalsIgnoreCase(uri.getScheme())) return;
@@ -160,6 +183,7 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(code, permissions, results);
         boolean granted = results.length > 0;
         for (int result : results) granted &= result == PackageManager.PERMISSION_GRANTED;
+        if (code == NOTIFICATIONS) { if (granted) InboxService.startFromActivity(this); return; }
         if (code == MEDIA && pendingMedia != null) {
             PermissionRequest r = pendingMedia; pendingMedia = null;
             if (granted && trusted(r.getOrigin()) && trusted(Uri.parse(web.getUrl()))) r.grant(r.getResources()); else r.deny();
@@ -312,10 +336,14 @@ public class MainActivity extends Activity {
         for (String token : voiceFiles.keySet()) deleteVoiceFile(token);
     }
     @Override protected void onResume() {
-        super.onResume(); foreground = true; startPendingNativeVoice();
+        super.onResume(); foreground = true; InboxService.activityVisible = true;
+        // Reabrir la aplicación reanuda los avisos pausados voluntariamente.
+        InboxService.setOptedOut(this, false); checkNotifications();
+        mainHandler.removeCallbacks(inboxCheck); mainHandler.post(inboxCheck); startPendingNativeVoice();
     }
     @Override protected void onPause() {
-        foreground = false;
+        InboxService.startFromActivity(this);
+        foreground = false; InboxService.activityVisible = false; mainHandler.removeCallbacks(inboxCheck);
         finishNativeVoice(true);
         super.onPause();
     }
@@ -369,6 +397,7 @@ public class MainActivity extends Activity {
     @Override protected void onDestroy() {
         if (files != null) files.onReceiveValue(null);
         if (pendingMedia != null) pendingMedia.deny();
+        mainHandler.removeCallbacks(inboxCheck);
         disconnectVoice();
         web.destroy(); super.onDestroy();
     }

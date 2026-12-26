@@ -1,4 +1,8 @@
 plugins { id 'com.android.application' }
+
+def keyPath = System.getenv('NEKORA_KEYSTORE_PATH')
+def signingPassword = System.getenv('NEKORA_KEYSTORE_PASSWORD')
+def versionNumber = (System.getenv('NEKORA_VERSION_CODE') ?: '2').toInteger()
 android {
     namespace 'uk.optishield.nekora'
     compileSdk 35
@@ -6,8 +10,28 @@ android {
         applicationId 'uk.optishield.nekora'
         minSdk 24
         targetSdk 35
-        versionCode 1
-        versionName '1.0.0'
+        versionCode versionNumber
+        versionName System.getenv('NEKORA_VERSION_NAME') ?: '1.1.0'
+    }
+    signingConfigs {
+        if (keyPath && signingPassword) {
+            release {
+                storeFile file(keyPath)
+                storePassword signingPassword
+                keyAlias 'nekora'
+                keyPassword = System.getenv('NEKORA_KEYSTORE_PASSWORD')
+                storeType 'PKCS12'
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (keyPath && signingPassword) signingConfig signingConfigs.release
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

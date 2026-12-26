@@ -1,21 +1,24 @@
-# Nekora
+# Nekora Social
+Aplicaciones Android y Windows conectadas a https://nekora.optishield.uk/.
 
-Aplicaciones de Nekora Social para Android y Windows. Abren Inicio en https://nekora.optishield.uk/#home y conservan la navegación y el diseño web original.
+## Firma permanente de Android (configuración única)
+Genera o conserva una clave PKCS12 privada: alias `nekora`, contraseña del almacén igual a la de la clave. Nunca la subas al repositorio ni la publiques.
 
-- Android: WebView nativa, sesiones persistentes, selector de archivos, micrófono y cámara con permisos del sistema.
-- Windows x64: Electron sin barra de navegación adicional, con controles nativos de ventana, aislamiento de contenido web y fondo acrílico cuando Windows lo admite. Atajos: Alt + flecha izquierda (Atrás), F5 o Ctrl + R (recargar).
+En Settings → Secrets and variables → Actions, crea dos secretos del repositorio:
+- `NEKORA_KEYSTORE_B64`: contenido base64 del archivo PKCS12.
+- `NEKORA_KEYSTORE_PASSWORD`: contraseña de ese almacén.
 
-## Instalación
+Ejecuta el workflow **Compilar Nekora Android y Windows** (Run workflow). Si los secretos existen, compila `assembleRelease`, valida la firma con apksigner, y publica `Nekora.apk` en una versión de GitHub y en la descarga permanente:
+https://github.com/natie1515/Nekoraapk/releases/download/android-latest/Nekora.apk
 
-1. Abre [Actions](https://github.com/natie1515/Nekoraapk/actions).
-2. Selecciona **Compilar Nekora Android y Windows**, ejecuta **Run workflow** si no hay una compilación automática.
-3. Descarga los artefactos **Nekora-Android** (Nekora.apk) o **Nekora-Windows** (Nekora-Setup.exe) de una ejecución exitosa.
-4. Extrae el ZIP del artefacto e instala.
+Si faltan secretos, el workflow solo crea un artefacto de pruebas, que no se publica como oficial. El código de versión aumenta con cada ejecución. Guarda la misma clave y contraseña en una ubicación privada de respaldo; no generes otra para futuras versiones.
 
-La APK está firmada en modo debug. Para actualizar instalaciones distribuidas a largo plazo, configura una clave de firma permanente. El instalador Windows no tiene certificado de firma; SmartScreen puede mostrar un aviso. El efecto acrílico del sistema depende de Windows; el contenido conserva los estilos propios de Nekora Social. La aplicación requiere conexión al servidor de Nekora; el rendimiento de mensajes y multimedia depende también de ese servidor.
+**Una sola migración:** una APK debug anterior de GitHub tenía otra firma. Android no permite actualizarla con una llave diferente, por lo que esa instalación anterior puede requerir desinstalar una vez. Las siguientes APK firmadas con esta misma clave se instalan encima.
 
-## Compilación local
+## Notificaciones Android
+Al abrir la APK, autoriza las notificaciones. Una conexión nativa visible permanece activa en segundo plano mientras hay sesión, y muestra los nuevos mensajes de los chats. Al tocar un aviso se abre su conversación. Se puede pausar desde el aviso persistente; abrir Nekora lo reanuda. El servidor debe tener la ruta autenticada `/api/android/notifications` y el flujo `/api/chat/inbox-live`.
 
-Android: JDK 17, Android SDK 35 y Gradle 8.9; ejecuta `gradle -p android :app:assembleDebug`.
+No hay dependencias de Firebase ni claves externas. Samsung/Xiaomi pueden suspender la conexión por ahorro de batería; permite actividad en segundo plano para Nekora si deseas disponibilidad prolongada. La conexión no garantiza avisos tras forzar detención, reiniciar el dispositivo o cuando Android mata el servicio. Para ello se necesita un servicio push como FCM.
 
-Windows: Node.js 22; dentro de `desktop`, ejecuta `npm install` y `npm run build:win`.
+## Windows
+La compilación Windows se mantiene en el mismo workflow y entrega Nekora-Setup.exe como artefacto.

@@ -9,10 +9,18 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: nekora-build-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   android:
-    name: Android APK
+    name: Android · firma persistente
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      NEKORA_VERSION_CODE: ${{ github.run_number }}
+      NEKORA_VERSION_NAME: 1.1.${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -29,15 +37,68 @@ jobs:
             SDKMANAGER="$(command -v sdkmanager || find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)"
             "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
           fi
-      - run: gradle -p android :app:assembleDebug --no-daemon
-      - run: |
-          mkdir -p dist
-          cp android/app/build/outputs/apk/debug/app-debug.apk dist/Nekora.apk
+      - name: Preparar firma privada
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.NEKORA_KEYSTORE_B64 }}
+          NEKORA_KEYSTORE_PASSWORD: ${{ secrets.NEKORA_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$NEKORA_KEYSTORE_PASSWORD" ]; then
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Aún no configuraste la firma privada. Solo se compilará una APK de pruebas, sin publicarla."
+          else
+            umask 077
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/nekora-signing.p12"
+            keytool -list -storetype PKCS12 -keystore "$RUNNER_TEMP/nekora-signing.p12" -storepass:env NEKORA_KEYSTORE_PASSWORD -alias nekora >/dev/null
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Validar compilación Android
+        if: steps.signing.outputs.signed == 'false'
+        run: gradle -p android :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
+        if: steps.signing.outputs.signed == 'false'
+        with:
+          name: Nekora-Android-Solo-Pruebas
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - name: Compilar APK firmada
+        if: steps.signing.outputs.signed == 'true'
+        env:
+          NEKORA_KEYSTORE_PASSWORD: ${{ secrets.NEKORA_KEYSTORE_PASSWORD }}
+          NEKORA_KEYSTORE_PATH: ${{ runner.temp }}/nekora-signing.p12
+        run: |
+          set -euo pipefail
+          gradle -p android :app:assembleRelease --no-daemon
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk dist/Nekora.apk
+          "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0/apksigner" verify --verbose --print-certs dist/Nekora.apk
+      - uses: actions/upload-artifact@v4
+        if: steps.signing.outputs.signed == 'true'
         with:
           name: Nekora-Android
           path: dist/Nekora.apk
           if-no-files-found: error
+      - name: Publicar versión firmada oficial
+        if: steps.signing.outputs.signed == 'true' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="android-v${NEKORA_VERSION_CODE}"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" dist/Nekora.apk --target "$GITHUB_SHA" --title "Nekora Android ${NEKORA_VERSION_NAME}" --notes "APK oficial firmada con clave persistente." --latest
+          else
+            gh release upload "$tag" dist/Nekora.apk --clobber
+          fi
+          if ! gh release view android-latest >/dev/null 2>&1; then
+            gh release create android-latest dist/Nekora.apk --target "$GITHUB_SHA" --title "Nekora Android · descarga oficial" --notes "Última APK firmada disponible." --latest=false
+          else
+            gh release upload android-latest dist/Nekora.apk --clobber
+          fi
+      - name: Limpiar clave temporal
+        if: always()
+        run: rm -f "$RUNNER_TEMP/nekora-signing.p12"
   windows:
     name: Windows x64 (Liquid Glass)
     runs-on: windows-latest
@@ -58,4 +119,3 @@ jobs:
           name: Nekora-Windows
           path: desktop/dist/Nekora-Setup.exe
           if-no-files-found: error
-
