@@ -33,6 +33,7 @@ public class MainActivity extends Activity {
     private static final String START = HOME + "#home";
     private static final int FILE = 10, MEDIA = 11, STORAGE = 12, NATIVE_AUDIO = 13, NOTIFICATIONS = 14;
     private WebView web;
+    private NekoraUpdater updater;
     private ProgressBar progress;
     private ValueCallback<Uri[]> files;
     private PermissionRequest pendingMedia;
@@ -94,6 +95,7 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        updater = new NekoraUpdater(this);
         FrameLayout root = new FrameLayout(this);
         web = new WebView(this);
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
@@ -121,7 +123,8 @@ public class MainActivity extends Activity {
                 if (!request.isForMainFrame()) return false;
                 Uri uri = request.getUrl();
                 if (isDownloadLink(uri)) {
-                    openDownloadInChrome(uri);
+                    if (request.hasGesture() && web.getUrl() != null && trusted(Uri.parse(web.getUrl())) && foreground) updater.start();
+                    else Toast.makeText(MainActivity.this, "Pulsa Descargar para actualizar.", Toast.LENGTH_SHORT).show();
                     return true;
                 }
                 if (trusted(uri)) return false;
@@ -185,17 +188,6 @@ public class MainActivity extends Activity {
         return path.matches("/(descargar|download|apk|download\\.html|nekora\\.apk|descargar/android|download/android|assets/downloads/nekora\\.apk)")
             || (path.isEmpty() && "1".equals(uri.getQueryParameter("descargar")));
     }
-    private void openDownloadInChrome(Uri uri) {
-        Intent chrome = new Intent(Intent.ACTION_VIEW, uri)
-            .addCategory(Intent.CATEGORY_BROWSABLE)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            .setPackage("com.android.chrome");
-        try { startActivity(chrome); }
-        catch (android.content.ActivityNotFoundException | SecurityException e) {
-            // If Chrome is not installed, use the external default browser.
-            openExternal(uri);
-        }
-    }
     private void openExternal(Uri uri) {
         if (uri == null || (!"https".equalsIgnoreCase(uri.getScheme()) && !"http".equalsIgnoreCase(uri.getScheme()))) return;
         try {
@@ -227,7 +219,7 @@ public class MainActivity extends Activity {
         if (code == NOTIFICATIONS) { if (granted) InboxService.startFromActivity(this); return; }
         if (code == MEDIA && pendingMedia != null) {
             PermissionRequest r = pendingMedia; pendingMedia = null;
-            if (granted && trusted(r.getOrigin()) && trusted(Uri.parse(web.getUrl()))) r.grant(r.getResources()); else r.deny();
+            if (granted && trusted(r.getOrigin()) && web.getUrl() != null && trusted(Uri.parse(web.getUrl()))) r.grant(r.getResources()); else r.deny();
         }
         if (code == NATIVE_AUDIO && pendingVoiceId != null) {
             if (!granted) {
@@ -378,18 +370,21 @@ public class MainActivity extends Activity {
     }
     @Override protected void onResume() {
         super.onResume(); foreground = true; InboxService.activityVisible = true;
+        if (updater != null) updater.onResume();
         // Reabrir la aplicación reanuda los avisos pausados voluntariamente.
         InboxService.setOptedOut(this, false); checkNotifications();
         mainHandler.removeCallbacks(inboxCheck); mainHandler.post(inboxCheck); startPendingNativeVoice();
     }
     @Override protected void onPause() {
         InboxService.startFromActivity(this);
-        foreground = false; InboxService.activityVisible = false; mainHandler.removeCallbacks(inboxCheck);
+        foreground = false; InboxService.activityVisible = false;
+        if (updater != null) updater.onPause(); mainHandler.removeCallbacks(inboxCheck);
         finishNativeVoice(true);
         super.onPause();
     }
     private void download(String url, String agent, String disposition, String mime) {
         Uri uri = Uri.parse(url);
+        if (isDownloadLink(uri)) { if (foreground && web.getUrl() != null && trusted(Uri.parse(web.getUrl()))) updater.start(); return; }
         if (!trusted(uri)) { openExternal(uri); return; }
         Runnable job = () -> {
             try {
@@ -409,6 +404,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == NekoraUpdater.INSTALL_PERMISSION) { updater.onPermissionResult(); return; }
         if (request == FILE && files != null) {
             ValueCallback<Uri[]> cb = files; files = null;
             cb.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
@@ -436,6 +432,7 @@ public class MainActivity extends Activity {
         web.saveState(state); super.onSaveInstanceState(state);
     }
     @Override protected void onDestroy() {
+        if (updater != null) updater.destroy();
         if (files != null) files.onReceiveValue(null);
         if (pendingMedia != null) pendingMedia.deny();
         mainHandler.removeCallbacks(inboxCheck);
