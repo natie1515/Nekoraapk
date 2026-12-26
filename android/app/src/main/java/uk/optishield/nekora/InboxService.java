@@ -31,6 +31,7 @@ public final class InboxService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Map<String, String> seen = new HashMap<>();
     private final Set<String> displayed = new HashSet<>();
+    private final Set<String> acknowledged = new LinkedHashSet<>();
     private String account;
     private boolean initialized;
 
@@ -102,7 +103,7 @@ public final class InboxService extends Service {
         String cookie = sessionCookie();
         if (cookie == null || optedOut(this) || !enabled(this)) { stopSelf(); return START_NOT_STICKY; }
         if (running && cookie.equals(activeSession) && worker != null && worker.isAlive()) return START_STICKY;
-        stopWorker(); clearMessages(); seen.clear(); account = null; initialized = false;
+        stopWorker(); clearMessages(); seen.clear(); synchronized (acknowledged) { acknowledged.clear(); } account = null; initialized = false;
         running = true; activeSession = cookie;
         final int g = ++generation;
         worker = new Thread(() -> runConnection(g, cookie), "NekoraInbox");
@@ -115,6 +116,7 @@ public final class InboxService extends Service {
         HttpURLConnection c = (HttpURLConnection) u.openConnection();
         c.setInstanceFollowRedirects(false); c.setUseCaches(false); c.setConnectTimeout(10000); c.setReadTimeout(timeout);
         c.setRequestProperty("Cookie", cookie); c.setRequestProperty("Accept", accept);
+        c.setRequestProperty("X-Nekora-Receipts", "1");
         c.setRequestProperty("Cache-Control", "no-cache"); return c;
     }
     private static final class Unauthorized extends IOException {}
@@ -138,7 +140,41 @@ public final class InboxService extends Service {
     }
     private void refresh(int g, String cookie) throws Exception {
         JSONObject data = getSnapshot(cookie);
-        if (valid(g)) main.post(() -> { if (running && generation == g) applySnapshot(data); });
+        if (valid(g)) {
+            main.post(() -> { if (running && generation == g) applySnapshot(data); });
+            acknowledge(g, cookie, data);
+        }
+    }
+    // Confirm delivery only after the full authenticated inbox response was parsed.
+    // Reading the inbox does not mark messages as read.
+    private void acknowledge(int g, String cookie, JSONObject data) throws Exception {
+        JSONArray rooms = data.optJSONArray("rooms");
+        if (rooms == null || !valid(g)) return;
+        JSONArray ids = new JSONArray();
+        for (int i = 0; i < rooms.length() && ids.length() < 100; i++) {
+            JSONObject room = rooms.optJSONObject(i);
+            JSONObject last = room == null ? null : room.optJSONObject("last");
+            if (last == null || room.optInt("unread") <= 0) continue;
+            String mid = last.optString("id", "");
+            if (!mid.isEmpty()) { synchronized (acknowledged) { if (!acknowledged.contains(mid)) ids.put(mid); } }
+        }
+        if (ids.length() == 0) return;
+        HttpURLConnection c = connection("/api/receipts", cookie, 12000, "application/json");
+        requestConnection = c;
+        try {
+            byte[] body = new JSONObject().put("ids", ids).toString().getBytes(StandardCharsets.UTF_8);
+            c.setRequestMethod("POST"); c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setFixedLengthStreamingMode(body.length);
+            try (OutputStream out = c.getOutputStream()) { out.write(body); }
+            if (c.getResponseCode() == 404) return; // Older server: keep receiving notifications while it is updated.
+            ensureOk(c);
+            try (InputStream in = c.getInputStream()) { byte[] buf = new byte[256]; while (in.read(buf) != -1) {} }
+            if (valid(g)) synchronized (acknowledged) {
+                for (int i=0; i<ids.length(); i++) acknowledged.add(ids.optString(i));
+                while (acknowledged.size()>2000) acknowledged.remove(acknowledged.iterator().next());
+            }
+        } finally { if (requestConnection == c) requestConnection = null; c.disconnect(); }
     }
     private void runConnection(int g, String cookie) {
         long retry = 2000;
@@ -184,8 +220,8 @@ public final class InboxService extends Service {
             unread.add(rid);
             String old = seen.put(rid, mid);
             boolean changed = !mid.equals(old);
-            if (!activityVisible && changed && initialized && enabled(this)) {
-                // No alert for historical messages on first connection.
+            if (!activityVisible && changed && enabled(this) && !data.optBoolean("silent", false)) {
+                // Show unread notifications even after the background service reconnects.
                 showMessage(rid, room, last);
             }
         }
