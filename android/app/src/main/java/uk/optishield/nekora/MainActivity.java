@@ -64,6 +64,18 @@ public class MainActivity extends Activity {
         } else InboxService.startFromActivity(this);
     }
     private String requestedStart(Intent intent) {
+        if (intent != null && Intent.ACTION_VIEW.equals(intent.getAction())) {
+            Uri uri = intent.getData();
+            if (uri != null && "nekora.optishield.uk".equalsIgnoreCase(uri.getHost())
+                    && uri.getUserInfo() == null
+                    && (("https".equalsIgnoreCase(uri.getScheme()) && (uri.getPort() == -1 || uri.getPort() == 443))
+                        || ("http".equalsIgnoreCase(uri.getScheme()) && (uri.getPort() == -1 || uri.getPort() == 80)))) {
+                String path = uri.getPath();
+                if (path != null && path.matches("/share/[rpusi]/[A-Za-z0-9_-]{1,100}/?")) {
+                    return HOME.substring(0, HOME.length() - 1) + path;
+                }
+            }
+        }
         String room = intent == null ? null : intent.getStringExtra(InboxService.EXTRA_ROOM);
         if (room != null && room.matches("[a-zA-Z0-9._-]{1,100}")) {
             intent.removeExtra(InboxService.EXTRA_ROOM);
@@ -106,8 +118,14 @@ public class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
-                if (!request.isForMainFrame() || trusted(request.getUrl())) return false;
-                openExternal(request.getUrl());
+                if (!request.isForMainFrame()) return false;
+                Uri uri = request.getUrl();
+                if (isDownloadLink(uri)) {
+                    openDownloadInChrome(uri);
+                    return true;
+                }
+                if (trusted(uri)) return false;
+                openExternal(uri);
                 return true;
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
@@ -161,9 +179,32 @@ public class MainActivity extends Activity {
         // Launcher: Novedades; aviso nativo: conversación seleccionada.
         web.loadUrl(requestedStart(intent));
     }
+    private boolean isDownloadLink(Uri uri) {
+        if (!trusted(uri) || uri.getPath() == null) return false;
+        String path = uri.getPath().toLowerCase(java.util.Locale.ROOT).replaceAll("/+$", "");
+        return path.matches("/(descargar|download|apk|download\\.html|nekora\\.apk|descargar/android|download/android|assets/downloads/nekora\\.apk)")
+            || (path.isEmpty() && "1".equals(uri.getQueryParameter("descargar")));
+    }
+    private void openDownloadInChrome(Uri uri) {
+        Intent chrome = new Intent(Intent.ACTION_VIEW, uri)
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .setPackage("com.android.chrome");
+        try { startActivity(chrome); }
+        catch (android.content.ActivityNotFoundException | SecurityException e) {
+            // If Chrome is not installed, use the external default browser.
+            openExternal(uri);
+        }
+    }
     private void openExternal(Uri uri) {
-        if (!"https".equalsIgnoreCase(uri.getScheme()) && !"http".equalsIgnoreCase(uri.getScheme())) return;
-        try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); } catch (Exception ignored) {}
+        if (uri == null || (!"https".equalsIgnoreCase(uri.getScheme()) && !"http".equalsIgnoreCase(uri.getScheme()))) return;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, uri)
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Exception ignored) {
+            Toast.makeText(this, "No hay una aplicación disponible para abrir el enlace.", Toast.LENGTH_SHORT).show();
+        }
     }
     private void requestMedia(PermissionRequest request) {
         if (!trusted(request.getOrigin()) || !trusted(Uri.parse(web.getUrl() == null ? "" : web.getUrl())) || pendingMedia != null) { request.deny(); return; }
